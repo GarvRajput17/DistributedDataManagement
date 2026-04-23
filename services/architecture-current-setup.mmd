@@ -1,0 +1,35 @@
+flowchart LR
+  C[Client / Postman / Frontend]
+
+  subgraph OS["Order Service :8081"]
+    OC["OrderController\nPOST /orders\nGET /orders/{id}"]
+    OAS["OrderApplicationService\n- placeOrder()\n- getOrder()"]
+    ODB[("order_db\nTables:\ncustomers, orders, order_items")]
+    IHC["HTTP Client -> Inventory\n/internal/inventory/reserve|release"]
+    PHC["HTTP Client -> Payment\n/internal/payments/charge"]
+  end
+
+  subgraph IS["Inventory Service :8082"]
+    IIC["InventoryInternalController\nPOST /internal/inventory/reserve\nPOST /internal/inventory/release"]
+    IAS["InventoryApplicationService"]
+    IDB[("inventory_db\nTable:\ninventory_stock")]
+  end
+
+  subgraph PS["Payment Service :8083"]
+    PIC["PaymentInternalController\nPOST /internal/payments/charge"]
+    PAS["PaymentApplicationService"]
+    PDB[("payment_db\nTable:\npayment_transactions")]
+  end
+
+  C -->|REST| OC
+  OC --> OAS
+  OAS -->|JPA| ODB
+
+  OAS -->|HTTP reserve/release| IIC
+  OAS -->|HTTP charge| PIC
+
+  IIC --> IAS
+  IAS -->|JPA| IDB
+
+  PIC --> PAS
+  PAS -->|JPA| PDB

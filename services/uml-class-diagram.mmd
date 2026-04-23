@@ -1,0 +1,151 @@
+classDiagram
+  %% ==========================================
+  %% ORDER SERVICE
+  %% ==========================================
+  class OrderController {
+    +placeOrder(request) OrderResponse
+    +getOrder(id) OrderResponse
+  }
+
+  class OrderApplicationService {
+    +placeOrder(request) OrderResponse
+    +getOrder(orderId) OrderResponse
+  }
+
+  class OrderDatabase {
+    <<interface>>
+  }
+
+  class CustomerDatabase {
+    <<interface>>
+    +findByEmail(email) Optional~Customer~
+  }
+
+  class InventoryClient {
+    +reserve(orderId, productId, quantity) boolean
+    +release(orderId, productId, quantity) void
+  }
+
+  class PaymentClient {
+    +charge(orderId, amount) boolean
+  }
+
+  class Order {
+    -Long id
+    -OrderStatus status
+    -Integer orderTotal
+    -Instant createdAt
+    +addItem(item) void
+    +markPaid() void
+    +markCancelled() void
+  }
+
+  class OrderItem {
+    -Long id
+    -Long productId
+    -String productName
+    -Integer quantity
+    -Integer unitPrice
+  }
+
+  class Customer {
+    -Long id
+    -String fullName
+    -String email
+    -Instant createdAt
+  }
+
+  class PlaceOrderRequest
+  class OrderResponse
+
+  class OrderStatus {
+    <<enumeration>>
+    PLACED
+    PAID
+    CANCELLED
+  }
+
+  OrderController --> OrderApplicationService
+  OrderApplicationService --> CustomerDatabase
+  OrderApplicationService --> OrderDatabase
+  OrderApplicationService --> InventoryClient
+  OrderApplicationService --> PaymentClient
+  OrderApplicationService ..> PlaceOrderRequest
+  OrderApplicationService ..> OrderResponse
+  Order "1" o-- "*" OrderItem
+  Order "*" --> "1" Customer
+  Order --> OrderStatus
+
+  %% ==========================================
+  %% INVENTORY SERVICE
+  %% ==========================================
+  class InventoryInternalController {
+    +reserve(request) StockResponse
+    +release(request) void
+  }
+
+  class InventoryApplicationService {
+    +reserve(productId, quantity) boolean
+    +release(productId, quantity) void
+  }
+
+  class stockInventory {
+    <<interface>>
+  }
+
+  class InventoryStock {
+    -Long productId
+    -Integer availableQty
+    -Instant updatedAt
+    +reserve(quantity) void
+    +release(quantity) void
+  }
+
+  class StockRequest
+  class StockResponse
+
+  InventoryInternalController --> InventoryApplicationService
+  InventoryApplicationService --> stockInventory
+  InventoryApplicationService --> InventoryStock
+  InventoryInternalController ..> StockRequest
+  InventoryInternalController ..> StockResponse
+
+  %% ==========================================
+  %% PAYMENT SERVICE
+  %% ==========================================
+  class PaymentInternalController {
+    +charge(request) ChargeResponse
+  }
+
+  class PaymentApplicationService {
+    +charge(orderId, amount) ChargeResponse
+  }
+
+  class PaymentTransactionDatabase {
+    <<interface>>
+  }
+
+  class PaymentTransaction {
+    -Long id
+    -Long orderId
+    -Integer amount
+    -PaymentStatus status
+    -String providerRef
+    -Instant createdAt
+  }
+
+  class PaymentStatus {
+    <<enumeration>>
+    SUCCESS
+    FAILED
+  }
+
+  class ChargeRequest
+  class ChargeResponse
+
+  PaymentInternalController --> PaymentApplicationService
+  PaymentApplicationService --> PaymentTransactionDatabase
+  PaymentApplicationService --> PaymentTransaction
+  PaymentTransaction --> PaymentStatus
+  PaymentInternalController ..> ChargeRequest
+  PaymentInternalController ..> ChargeResponse

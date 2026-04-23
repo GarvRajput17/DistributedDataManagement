@@ -1,0 +1,38 @@
+%% ==========================================
+%% ORCHESTRATED SAGA (HTTP) — intended design
+%% Order service acts as orchestrator; no message broker required.
+%% ==========================================
+sequenceDiagram
+  autonumber
+  participant Client
+  participant Order as Order Service (orchestrator)
+  participant ODB as Order DB
+  participant Inv as Inventory Service
+  participant IDB as Inventory DB
+  participant Pay as Payment Service
+  participant PDB as Payment DB
+
+  Client->>Order: POST /orders
+  Order->>ODB: Create order (PLACED), save line items context
+  Order->>Inv: HTTP POST /internal/inventory/reserve (per item or batch)
+  Inv->>IDB: Decrease available_qty (reserve)
+  alt Reserve fails
+    Inv-->>Order: failure response
+    Order->>ODB: Mark order CANCELLED / reject
+    Order-->>Client: error
+  else Reserve succeeds
+    Inv-->>Order: success
+    Order->>Pay: HTTP POST /internal/payments/charge
+    Pay->>PDB: Record payment attempt
+    alt Payment fails
+      Pay-->>Order: failure
+      Order->>Inv: HTTP POST /internal/inventory/release (compensation)
+      Inv->>IDB: Restock / release reservation
+      Order->>ODB: Mark order CANCELLED
+      Order-->>Client: error
+    else Payment succeeds
+      Pay-->>Order: success
+      Order->>ODB: Mark order PAID / CONFIRMED
+      Order-->>Client: 201 + order details
+    end
+  end

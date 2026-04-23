@@ -1,0 +1,183 @@
+' Database ERD — current schema (PostgreSQL, logical cross-service refs)
+' Matches JPA entities in order / inventory / payment / shipment services.
+' Render: PlantUML extension or https://www.plantuml.com/plantuml/uml/
+
+@startuml database-erd-current
+title Database schema — microservices (current implementation)
+
+skinparam backgroundColor #FAFAFA
+skinparam linetype ortho
+
+skinparam class {
+    BackgroundColor White
+    BorderColor #555
+    HeaderBackgroundColor #90CAF9
+    FontSize 12
+}
+
+skinparam package {
+    BorderColor #666
+}
+
+' ─────────────────────────────────────────────
+' ORDER DB  (order_db @ PostgreSQL)
+' ─────────────────────────────────────────────
+package "order_db  (order-service :8081)" #E3F2FD {
+
+    entity "customers" as CUSTOMERS {
+        * id          : BIGINT  <<PK, IDENTITY>>
+        --
+        * full_name   : VARCHAR    NOT NULL
+        * email       : VARCHAR    NOT NULL UNIQUE
+        * created_at  : TIMESTAMP  NOT NULL
+    }
+
+    entity "orders" as ORDERS {
+        * id                   : BIGINT  <<PK, IDENTITY>>
+        --
+        * customer_id          : BIGINT      NOT NULL <<FK → customers.id>>
+        * status               : VARCHAR     NOT NULL
+        .. enum: PLACED | PAID | CANCELLED ..
+        * order_total          : NUMERIC(19,2)  NOT NULL
+        * created_at           : TIMESTAMP   NOT NULL
+        * process_status       : VARCHAR     NOT NULL
+        .. enum: PENDING | STOCK_RESERVED | PAYMENT_PENDING | PAID | CANCELLED ..
+        * track_order_status   : VARCHAR     NOT NULL
+        .. enum: ACCEPTED | IN_PROGRESS | SHIPPED | DELIVERED | CANCELLED | RETURNED ..
+        * version              : BIGINT      NOT NULL
+        .. optimistic lock (@Version) ..
+    }
+
+    entity "order_items" as ORDER_ITEMS {
+        * id            : BIGINT  <<PK, IDENTITY>>
+        --
+        * order_id      : BIGINT   NOT NULL <<FK → orders.id>>
+        * product_id    : BIGINT   NOT NULL
+        * product_name  : VARCHAR  NOT NULL
+        * quantity      : INTEGER  NOT NULL
+        * unit_price_   : NUMERIC(19,2)  NOT NULL
+    }
+
+    entity "outbox_events" as OUTBOX {
+        * id              : BIGINT  <<PK, IDENTITY>>
+        --
+        * aggregate_type  : VARCHAR(50)   NOT NULL
+        * aggregate_id    : BIGINT        NOT NULL
+        * event_type      : VARCHAR(100)  NOT NULL
+        * payload         : VARCHAR(2000) NOT NULL
+        * status          : VARCHAR NOT NULL
+        .. enum: PENDING | PUBLISHED ..
+        * created_at      : TIMESTAMP     NOT NULL
+        * published_at    : TIMESTAMP     NULL
+    }
+
+    entity "compensation_tasks" as COMP_TASKS {
+        * id               : BIGINT  <<PK, IDENTITY>>
+        --
+        * order_id         : BIGINT    NOT NULL
+        * task_type        : VARCHAR   NOT NULL
+        .. enum: REFUND_PAYMENT | RELEASE_STOCK ..
+        * status           : VARCHAR   NOT NULL
+        .. enum: PENDING | COMPLETED ..
+        * product_id       : BIGINT    NULL
+        * quantity         : INTEGER   NULL
+        * attempt_count    : INTEGER   NOT NULL
+        * next_attempt_at  : TIMESTAMP NOT NULL
+        * last_error       : VARCHAR(1000) NULL
+        * created_at       : TIMESTAMP NOT NULL
+        * updated_at       : TIMESTAMP NOT NULL
+    }
+
+    CUSTOMERS ||--o{ ORDERS : "1 customer\nhas many orders"
+    ORDERS    ||--o{ ORDER_ITEMS   : "1 order\nhas many items"
+    ORDERS    ||--o{ COMP_TASKS    : "1 order\nmany tasks (logical FK)"
+    ORDERS    ||--o{ OUTBOX        : "aggregate_id\nwhen aggregate_type = ORDER"
+}
+
+' ─────────────────────────────────────────────
+' INVENTORY DB  (inventory_db @ PostgreSQL)
+' ─────────────────────────────────────────────
+package "inventory_db  (inventory-service :8082)" #E8F5E9 {
+
+    entity "inventory_stock" as INV_STOCK {
+        * product_id    : BIGINT  <<PK>>
+        --
+        * available_qty : INTEGER    NOT NULL
+        * updated_at    : TIMESTAMP  NOT NULL
+    }
+
+    entity "inventory_idempotency_records" as INV_IDEM {
+        * id : BIGINT  <<PK, IDENTITY>>
+        --
+        * idempotency_key   : VARCHAR(200)  NOT NULL UNIQUE
+        * success           : BOOLEAN       NOT NULL
+        * message           : VARCHAR(500)  NULL
+        * created_at        : TIMESTAMP     NOT NULL
+    }
+
+    note bottom of INV_STOCK
+        product_id is natural PK (catalog id).
+        reserve() decrements available_qty;
+        release() increments.
+    end note
+
+    note bottom of INV_IDEM
+        Dedupes reserve/release per **Idempotency-Key** header.
+    end note
+}
+
+' ─────────────────────────────────────────────
+' PAYMENT DB  (payment_db @ PostgreSQL)
+' ─────────────────────────────────────────────
+package "payment_db  (payment-service :8083)" #FFFDE7 {
+
+    entity "payment_transactions" as PAY_TX {
+        * id                : BIGINT  <<PK, IDENTITY>>
+        --
+        * order_id          : BIGINT        NOT NULL
+        * amount_           : NUMERIC(19,2) NOT NULL
+        * status            : VARCHAR       NOT NULL
+        .. enum: SUCCESS | FAILED ..
+        * provider_ref      : VARCHAR       NULL
+        * operation_type    : VARCHAR(20)   NOT NULL
+        .. enum: CHARGE | REFUND ..
+        * idempotency_key   : VARCHAR(200)  NOT NULL UNIQUE
+        * created_at        : TIMESTAMP     NOT NULL
+    }
+
+    note bottom of PAY_TX
+        **order_id** is logical FK only — no cross-service JPA join.
+        **idempotency_key** makes charge/refund retries safe.
+        Multiple rows per order (e.g. charge + refund) with **different** keys.
+    end note
+}
+
+' ─────────────────────────────────────────────
+' SHIPMENT DB  (shipment_db @ PostgreSQL)
+' ─────────────────────────────────────────────
+package "shipment_db  (shipment-service :8084)" #FCE4EC {
+
+    entity "shipments" as SHIPMENTS {
+        * id          : BIGINT  <<PK, IDENTITY>>
+        --
+        * order_id    : BIGINT    NOT NULL UNIQUE
+        * status      : VARCHAR   NOT NULL
+        .. enum: ACCEPTED | IN_PROGRESS | SHIPPED | DELIVERED | CANCELLED | RETURNED ..
+        * created_at  : TIMESTAMP NOT NULL
+        * updated_at  : TIMESTAMP NOT NULL
+    }
+
+    note bottom of SHIPMENTS
+        **order_id** UNIQUE — one shipment row per order.
+        Logical FK to **order_db.orders** — no cross-DB FK.
+    end note
+}
+
+' ─────────────────────────────────────────────
+' LOGICAL CROSS-SERVICE REFERENCES (dotted)
+' ─────────────────────────────────────────────
+ORDERS         ....> INV_STOCK   : "line items reference\nproduct_id (no DB FK)"
+ORDERS         ....> PAY_TX      : "order_id (logical)"
+ORDERS         ....> SHIPMENTS   : "order_id (logical)"
+
+@enduml

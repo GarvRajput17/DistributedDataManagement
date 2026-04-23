@@ -1,0 +1,260 @@
+' Orchestrated Saga — current architecture (PlantUML)
+' Render: https://www.plantuml.com/plantuml/uml/
+' Style: light theme + colored service boundaries (matches project diagram)
+
+@startuml orchestrated-saga-components
+title Orchestrated Saga — components (current)
+
+skinparam backgroundColor #FAFAFA
+skinparam defaultFontSize 12
+
+skinparam component {
+    BackgroundColor White
+    BorderColor #444
+}
+skinparam database {
+    BackgroundColor #FFF9C4
+    BorderColor #F9A825
+}
+skinparam rectangle {
+    BorderColor #444
+}
+skinparam arrow {
+    Color #333
+    FontSize 10
+}
+skinparam note {
+    BackgroundColor #FFF3E0
+    BorderColor #FB8C00
+}
+
+' ─────────────────────────────────────────────
+' CLIENT
+' ─────────────────────────────────────────────
+actor "Client\n(Browser / k6 / Postman)" as CLIENT
+
+' ─────────────────────────────────────────────
+' ORDER SERVICE — ORCHESTRATOR
+' ─────────────────────────────────────────────
+rectangle "order-service  :8081" #E3F2FD {
+    component "OrderController\nPOST /orders\nGET  /orders/{id}" as OC
+    component "**OrderApplicationService**\n[ORCHESTRATOR]" as OAS #BBDEFB
+    component "CompensationService\n(compensation_tasks + retries)" as COMP
+    component "OrderRecoveryService\n(stuck PENDING / PAYMENT_PENDING)" as REC
+    component "OutboxService\n(outbox_events + publish loop)" as OBX
+    component "InventoryClient\n(+ Idempotency-Key)" as IC
+    component "PaymentClient\n(+ Idempotency-Key)" as PC
+    component "ShipmentClient\n(+ Idempotency-Key)" as SC
+    database  "order_db\n(PostgreSQL)\norders | customers | order_items\n**outbox_events** | **compensation_tasks**\norders.version (optimistic lock)" as ORDERDB
+}
+
+' ─────────────────────────────────────────────
+' INVENTORY SERVICE
+' ─────────────────────────────────────────────
+rectangle "inventory-service  :8082" #E8F5E9 {
+    component "InventoryInternalController\nPOST /internal/inventory/reserve\nPOST /internal/inventory/release" as INC
+    component "InventoryApplicationService" as IAS
+    database  "inventory_db\n(PostgreSQL)\ninventory_stock\ninventory_idempotency_records" as INVDB
+}
+
+' ─────────────────────────────────────────────
+' PAYMENT SERVICE
+' ─────────────────────────────────────────────
+rectangle "payment-service  :8083" #FFFDE7 {
+    component "PaymentInternalController\nPOST /internal/payments/charge\nPOST /internal/payments/refund" as PIC
+    component "PaymentApplicationService" as PAS
+    database  "payment_db\n(PostgreSQL)\npayment_transactions\n(unique idempotency_key)" as PAYDB
+}
+
+' ─────────────────────────────────────────────
+' SHIPMENT SERVICE
+' ─────────────────────────────────────────────
+rectangle "shipment-service  :8084" #FCE4EC {
+    component "ShipmentController\nPOST /shipments\nPUT  /shipments/{id}/status\nGET  /shipments/{id}" as SHIPC
+    component "ShipmentApplicationService" as SHIPAS
+    database  "shipment_db\n(PostgreSQL)\nshipments" as SHIPDB
+}
+
+' ─────────────────────────────────────────────
+' DELIVERY FLEET / OPS
+' ─────────────────────────────────────────────
+actor "Delivery Fleet\n/ Ops Dashboard" as FLEET
+
+' ─────────────────────────────────────────────
+' FLOW ARROWS (happy path)
+' ─────────────────────────────────────────────
+
+CLIENT --> OC             : POST /orders
+
+OC --> OAS                : placeOrder()
+
+OAS --> ORDERDB           : save(PENDING)
+OAS --> OBX               : enqueue saga events
+
+OAS --> IC                : Step 1: reserve each item
+IC --> INC                : HTTP POST /reserve
+INC --> IAS
+IAS --> INVDB             : decrement stock
+
+OAS --> ORDERDB           : save(STOCK_RESERVED)
+
+OAS --> PC                : Step 2: charge
+PC --> PIC                : HTTP POST /charge
+PIC --> PAS
+PAS --> PAYDB             : save PaymentTransaction
+
+OAS --> ORDERDB           : save(PAYMENT_PENDING → PAID)
+
+OAS --> SC                : Step 3: createShipment
+SC --> SHIPC              : HTTP POST /shipments
+SHIPC --> SHIPAS
+SHIPAS --> SHIPDB         : save(ACCEPTED)
+
+FLEET --> SHIPC           : PUT /shipments/{id}/status\n(SHIPPED / DELIVERED / RETURNED)
+
+' ─────────────────────────────────────────────
+' SUPPORTING FLOWS (recovery + compensation)
+' ─────────────────────────────────────────────
+
+REC ..> ORDERDB : <<scheduled>>\nscan stale states
+REC ..> COMP : enqueue / process tasks
+REC ..> OBX              : ORDER_CANCELLED event
+COMP ..> ORDERDB         : task state
+COMP ..> PC              : refund (retry)
+COMP ..> IC              : release (retry)
+OBX ..> ORDERDB          : outbox rows
+
+OAS ..> COMP             : shipment failure:\nenqueue refund + release
+
+' ─────────────────────────────────────────────
+' COMPENSATION NOTES
+' ─────────────────────────────────────────────
+note bottom of OAS
+  **Compensating transactions**
+  ────────────────────────────────
+  **Step 1** fails (reserve item N):
+    → release items 0..N-1
+    → markCancelled
+
+  **Step 2** fails (charge):
+    → release ALL items
+    → markCancelled
+
+  **Step 3** fails (shipment):
+    → **CompensationService**: persist refund + release tasks
+    → retries until success (idempotent downstream)
+    → markCancelled
+end note
+
+note right of ORDERDB
+  **ProcessStatus (saga states)**
+  PENDING
+  → STOCK_RESERVED
+  → PAYMENT_PENDING
+  → PAID
+  → CANCELLED (compensation / recovery)
+end note
+
+@enduml
+
+
+@startuml orchestrated-saga-sequence
+skinparam backgroundColor #FAFAFA
+skinparam defaultFontSize 12
+skinparam sequenceArrowThickness 1.2
+skinparam note {
+    BackgroundColor #FFF3E0
+    BorderColor #FB8C00
+}
+
+autonumber
+title Saga flow — happy path and compensations (conceptual)
+
+actor Client
+participant "Order Service" as Order
+database "order_db" as ODB
+participant "OutboxService" as Out
+participant "Inventory\n:8082" as Inv
+participant "Payment\n:8083" as Pay
+participant "Shipment\n:8084" as Ship
+
+Client -> Order : POST /orders
+Order -> ODB : save order (PENDING)
+Order -> Out : enqueue ORDER_CREATED
+
+loop each line item
+  Order -> Inv : POST /reserve + Idempotency-Key
+  Inv --> Order : ok / fail
+end
+
+alt reserve failed
+  Order -> Inv : release prior lines
+  Order -> ODB : CANCELLED (order + process)
+  Order -> Out : ORDER_CANCELLED
+  Order --> Client : error
+else all reserved
+  Order -> ODB : STOCK_RESERVED
+  Order -> Out : STOCK_RESERVED
+  Order -> ODB : PAYMENT_PENDING
+  Order -> Out : PAYMENT_PENDING
+  Order -> Pay : POST /charge + Idempotency-Key
+  alt charge failed
+    Order -> Inv : release all
+    Order -> ODB : CANCELLED
+    Order -> Out : ORDER_CANCELLED
+    Order --> Client : error
+  else charge ok
+    Order -> ODB : PAID
+    Order -> Out : ORDER_PAID
+    Order -> Ship : POST /shipments + Idempotency-Key
+    alt shipment failed
+      Order -> Order : enqueue refund + release tasks
+      Order -> Order : compensation retry worker
+      Order -> ODB : CANCELLED
+      Order -> Out : ORDER_CANCELLED
+      Order --> Client : error
+    else shipment ok
+      Order -> Out : SHIPMENT_CREATED
+      Order --> Client : 201 Created
+    end
+  end
+end
+
+@enduml
+
+
+@startuml orchestrated-saga-process-status
+skinparam backgroundColor #FAFAFA
+skinparam defaultFontSize 12
+skinparam state {
+    BackgroundColor White
+    BorderColor #444
+}
+skinparam note {
+    BackgroundColor #FFF3E0
+    BorderColor #FB8C00
+}
+
+title ProcessStatus state machine (order saga)
+
+[*] --> PENDING : order created
+
+PENDING --> STOCK_RESERVED : all reserves OK
+PENDING --> CANCELLED : reserve fail /\nrecovery timeout
+
+STOCK_RESERVED --> PAYMENT_PENDING : persist before charge
+
+PAYMENT_PENDING --> PAID : charge OK
+PAYMENT_PENDING --> CANCELLED : charge fail /\nrecovery timeout
+
+PAID --> [*] : shipment step in app layer\n(success path continues)
+CANCELLED --> [*]
+
+note right of PAYMENT_PENDING
+  OrderRecoveryService may mark stale
+  PAYMENT_PENDING cancelled,
+  enqueue compensations,
+  emit outbox event
+end note
+
+@enduml
