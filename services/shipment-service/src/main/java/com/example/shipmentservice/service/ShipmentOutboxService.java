@@ -21,15 +21,18 @@ public class ShipmentOutboxService {
     private static final long LEASE_SECONDS = 30;
 
     private final ShipmentOutboxEventRepository outboxEventRepository;
+    private final org.springframework.kafka.core.KafkaTemplate<String, String> kafkaTemplate;
     private final String workerId = "shipment-" + UUID.randomUUID();
 
-    public ShipmentOutboxService(ShipmentOutboxEventRepository outboxEventRepository) {
+    public ShipmentOutboxService(ShipmentOutboxEventRepository outboxEventRepository,
+                                 org.springframework.kafka.core.KafkaTemplate<String, String> kafkaTemplate) {
         this.outboxEventRepository = outboxEventRepository;
+        this.kafkaTemplate = kafkaTemplate;
     }
 
     @Transactional
     public void enqueueShipmentEvent(Long orderId, String eventType, String payload) {
-        outboxEventRepository.save(new ShipmentOutboxEvent("SHIPMENT", orderId, eventType, payload));
+        outboxEventRepository.save(new ShipmentOutboxEvent("ORDER_SAGA", orderId, eventType, payload));
     }
 
     @Scheduled(fixedDelay = 5000)
@@ -65,10 +68,18 @@ public class ShipmentOutboxService {
             return;
         }
         try {
-            log.info("Publishing shipment outbox event: orderId={}, type={}, payload={}, worker={}",
-                    event.getAggregateId(), event.getEventType(), event.getPayload(), workerId);
+            String topic = "shipment-events";
+            String key = event.getAggregateId().toString();
+            String message = String.format("{\"orderId\":%d, \"type\":\"%s\", \"payload\":\"%s\"}", 
+                                           event.getAggregateId(), event.getEventType(), event.getPayload());
+            
+            kafkaTemplate.send(topic, key, message).get();
+
+            log.info("Published shipment outbox event to Kafka: topic={}, orderId={}, type={}",
+                    topic, event.getAggregateId(), event.getEventType());
             event.markPublished();
         } catch (Exception ex) {
+            log.error("Failed to publish shipment outbox event: {}", ex.getMessage());
             event.markRetryableFailure(ex.getMessage());
         }
         outboxEventRepository.save(event);

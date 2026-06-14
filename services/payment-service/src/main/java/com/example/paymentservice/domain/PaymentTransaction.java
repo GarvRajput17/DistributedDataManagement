@@ -60,5 +60,13 @@ public class PaymentTransaction {
     public String getOperationType() {
         return operationType;
     }
+
+    public Long getOrderId() {
+        return orderId;
+    }
+
+    public BigDecimal getAmount() {
+        return amount;
+    }
 }
 

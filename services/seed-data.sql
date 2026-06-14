@@ -110,6 +110,18 @@ ON CONFLICT (product_id) DO UPDATE
 --     \c payment_db
 -- =============================================================
 
+-- seed bank accounts
+INSERT INTO bank_accounts (customer_id, balance, created_at, version) VALUES
+  (1, 50000.00, NOW(), 0),
+  (2, 50000.00, NOW(), 0),
+  (3, 50000.00, NOW(), 0),
+  (4, 50000.00, NOW(), 0),
+  (5, 10000.00, NOW(), 0),  -- Order 5 is 45000, so it will fail
+  (6, 50000.00, NOW(), 0),
+  (7, 50000.00, NOW(), 0),
+  (8, 50000.00, NOW(), 0)
+ON CONFLICT DO NOTHING;
+
 -- order 1–4: successful charges
 -- order 5: failed charge (amount > 200000 cents threshold in PaymentApplicationService)
 -- order 7: successful charge followed by a refund (shipment failed)

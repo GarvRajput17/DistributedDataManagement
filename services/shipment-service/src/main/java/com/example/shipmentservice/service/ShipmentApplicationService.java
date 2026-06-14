@@ -21,12 +21,20 @@ public class ShipmentApplicationService {
 
     // Called by order-service after an order is paid — creates the initial shipment record.
     @Transactional
-    public ShipmentResponse createShipment(Long orderId) {
+    public ShipmentResponse createShipment(Long orderId, Long customerId) {
         Shipment existing = shipmentDatabase.findByOrderId(orderId).orElse(null);
         if (existing != null) {
             outboxService.enqueueShipmentEvent(orderId, "SHIPMENT_CREATE_REPLAY", "shipment already existed");
             return toResponse(existing);
         }
+        
+        // Simulating random failure for testing SAGA compensation
+        if (orderId % 10 == 7) { 
+             outboxService.enqueueShipmentEvent(orderId, "SHIPMENT_FAILED", 
+                 String.format("{\"reason\":\"Shipping partner unavailable\", \"customerId\":%d}", customerId));
+             return null;
+        }
+
         Shipment shipment = new Shipment(orderId);
         shipment = shipmentDatabase.save(shipment);
         outboxService.enqueueShipmentEvent(orderId, "SHIPMENT_CREATED", "shipment created with ACCEPTED status");

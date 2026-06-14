@@ -21,10 +21,13 @@ public class OutboxService {
     private static final long LEASE_SECONDS = 30;
 
     private final OutboxEventRepository outboxEventRepository;
+    private final org.springframework.kafka.core.KafkaTemplate<String, String> kafkaTemplate;
     private final String workerId = "order-" + UUID.randomUUID();
 
-    public OutboxService(OutboxEventRepository outboxEventRepository) {
+    public OutboxService(OutboxEventRepository outboxEventRepository, 
+                         org.springframework.kafka.core.KafkaTemplate<String, String> kafkaTemplate) {
         this.outboxEventRepository = outboxEventRepository;
+        this.kafkaTemplate = kafkaTemplate;
     }
 
     @Transactional
@@ -65,11 +68,18 @@ public class OutboxService {
             return;
         }
         try {
-            // placeholder publish; can be replaced by Kafka/Rabbit producer.
-            log.info("Publishing outbox event: orderId={}, type={}, payload={}, worker={}",
-                    event.getAggregateId(), event.getEventType(), event.getPayload(), workerId);
+            String topic = "order-events";
+            String key = event.getAggregateId().toString();
+            String message = String.format("{\"orderId\":%d, \"type\":\"%s\", \"payload\":\"%s\"}", 
+                                           event.getAggregateId(), event.getEventType(), event.getPayload());
+            
+            kafkaTemplate.send(topic, key, message).get(); // Synchronous send for outbox guarantee
+            
+            log.info("Published outbox event to Kafka: topic={}, orderId={}, type={}",
+                    topic, event.getAggregateId(), event.getEventType());
             event.markPublished();
         } catch (Exception ex) {
+            log.error("Failed to publish outbox event: {}", ex.getMessage());
             event.markRetryableFailure(ex.getMessage());
         }
         outboxEventRepository.save(event);

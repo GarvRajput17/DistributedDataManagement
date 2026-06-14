@@ -1,35 +1,92 @@
-flowchart LR
+flowchart TB
   C[Client / Postman / Frontend]
 
+  subgraph AG["API Gateway :8080"]
+    AGW["Spring Cloud Gateway\n- Unified Routing\n- Distributed Tracing (Zipkin)"]
+  end
+
+  subgraph Kafka["Apache Kafka :9092"]
+    OE["order-events"]
+    IE["inventory-events"]
+    PE["payment-events"]
+    SE["shipment-events"]
+  end
+
+  subgraph Zipkin["Zipkin :9411"]
+    ZT["Distributed Tracing Dashboard"]
+  end
+
   subgraph OS["Order Service :8081"]
-    OC["OrderController\nPOST /orders\nGET /orders/{id}"]
-    OAS["OrderApplicationService\n- placeOrder()\n- getOrder()"]
-    ODB[("order_db\nTables:\ncustomers, orders, order_items")]
-    IHC["HTTP Client -> Inventory\n/internal/inventory/reserve|release"]
-    PHC["HTTP Client -> Payment\n/internal/payments/charge"]
+    OC["OrderController"]
+    OAS["OrderApplicationService\n- placeOrder() (Uses Builder Pattern)\n- Uses OrderEventFactory"]
+    OEL["OrderEventListener\n- Strategy Pattern for Saga Events"]
+    ODB[("order_db\nTables:\ncustomers, orders, order_items,\noutbox_events, order_history")]
+    OOS["Outbox poller -> Kafka"]
   end
 
   subgraph IS["Inventory Service :8082"]
-    IIC["InventoryInternalController\nPOST /internal/inventory/reserve\nPOST /internal/inventory/release"]
-    IAS["InventoryApplicationService"]
-    IDB[("inventory_db\nTable:\ninventory_stock")]
+    IEL["InventoryEventListener"]
+    IAS["InventoryApplicationService\n- reserve() / release()"]
+    IDB[("inventory_db\nTables:\ninventory_stock, outbox_events")]
+    IOS["Outbox poller -> Kafka"]
   end
 
   subgraph PS["Payment Service :8083"]
-    PIC["PaymentInternalController\nPOST /internal/payments/charge"]
-    PAS["PaymentApplicationService"]
-    PDB[("payment_db\nTable:\npayment_transactions")]
+    PEL["PaymentEventListener"]
+    PAS["PaymentApplicationService\n- charge() / refund()"]
+    PDB[("payment_db\nTables:\nbank_accounts, payment_transactions,\noutbox_events")]
+    POS["Outbox poller -> Kafka"]
   end
 
-  C -->|REST| OC
+  subgraph SS["Shipment Service :8084"]
+    SEL["ShipmentEventListener"]
+    SAS["ShipmentApplicationService\n- createShipment()"]
+    SDB[("shipment_db\nTables:\nshipments, outbox_events")]
+    SOS["Outbox poller -> Kafka"]
+  end
+
+  subgraph NS["Notification Service :8085"]
+    NEL["NotificationEventListener\n- Mock Email/SMS alerts"]
+  end
+
+  C -->|REST| AGW
+  AGW --> OC
   OC --> OAS
   OAS -->|JPA| ODB
+  OAS -->|Save to Outbox| ODB
+  OOS -->|Publish ORDER_CREATED| OE
 
-  OAS -->|HTTP reserve/release| IIC
-  OAS -->|HTTP charge| PIC
-
-  IIC --> IAS
+  OE --> IEL
+  IEL --> IAS
   IAS -->|JPA| IDB
+  IAS -->|Save to Outbox| IDB
+  IOS -->|Publish STOCK_RESERVED| IE
 
-  PIC --> PAS
+  IE --> PEL
+  PEL --> PAS
   PAS -->|JPA| PDB
+  PAS -->|Save to Outbox| PDB
+  POS -->|Publish PAYMENT_CHARGED| PE
+
+  PE --> SEL
+  SEL --> SAS
+  SAS -->|JPA| SDB
+  SAS -->|Save to Outbox| SDB
+  SOS -->|Publish SHIPMENT_CREATED| SE
+
+  SE --> OEL
+  PE --> OEL
+  IE --> OEL
+  OEL -->|Update Order Status| ODB
+
+  OE --> NEL
+  IE --> NEL
+  PE --> NEL
+  SE --> NEL
+
+  OS -.-> ZT
+  IS -.-> ZT
+  PS -.-> ZT
+  SS -.-> ZT
+  NS -.-> ZT
+  AG -.-> ZT

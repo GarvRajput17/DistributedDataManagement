@@ -3,7 +3,7 @@
 ' Render: PlantUML extension or https://www.plantuml.com/plantuml/uml/
 
 @startuml database-erd-current
-title Database schema — microservices (current implementation)
+title Database schema — microservices (Latest Choreography Config)
 
 skinparam backgroundColor #FAFAFA
 skinparam linetype ortho
@@ -66,31 +66,24 @@ package "order_db  (order-service :8081)" #E3F2FD {
         * event_type      : VARCHAR(100)  NOT NULL
         * payload         : VARCHAR(2000) NOT NULL
         * status          : VARCHAR NOT NULL
-        .. enum: PENDING | PUBLISHED ..
+        .. enum: PENDING | IN_PROGRESS | PUBLISHED ..
+        * locked_by       : VARCHAR(100)
+        * locked_until    : TIMESTAMP
         * created_at      : TIMESTAMP     NOT NULL
-        * published_at    : TIMESTAMP     NULL
     }
 
-    entity "compensation_tasks" as COMP_TASKS {
-        * id               : BIGINT  <<PK, IDENTITY>>
+    entity "order_history" as HISTORY {
+        * id            : BIGINT  <<PK, IDENTITY>>
         --
-        * order_id         : BIGINT    NOT NULL
-        * task_type        : VARCHAR   NOT NULL
-        .. enum: REFUND_PAYMENT | RELEASE_STOCK ..
-        * status           : VARCHAR   NOT NULL
-        .. enum: PENDING | COMPLETED ..
-        * product_id       : BIGINT    NULL
-        * quantity         : INTEGER   NULL
-        * attempt_count    : INTEGER   NOT NULL
-        * next_attempt_at  : TIMESTAMP NOT NULL
-        * last_error       : VARCHAR(1000) NULL
-        * created_at       : TIMESTAMP NOT NULL
-        * updated_at       : TIMESTAMP NOT NULL
+        * order_id      : BIGINT NOT NULL
+        * event_type    : VARCHAR NOT NULL
+        * description   : TEXT
+        * created_at    : TIMESTAMP NOT NULL
     }
 
     CUSTOMERS ||--o{ ORDERS : "1 customer\nhas many orders"
     ORDERS    ||--o{ ORDER_ITEMS   : "1 order\nhas many items"
-    ORDERS    ||--o{ COMP_TASKS    : "1 order\nmany tasks (logical FK)"
+    ORDERS    ||--o{ HISTORY       : "1 order\nmany status changes"
     ORDERS    ||--o{ OUTBOX        : "aggregate_id\nwhen aggregate_type = ORDER"
 }
 
@@ -106,30 +99,25 @@ package "inventory_db  (inventory-service :8082)" #E8F5E9 {
         * updated_at    : TIMESTAMP  NOT NULL
     }
 
-    entity "inventory_idempotency_records" as INV_IDEM {
-        * id : BIGINT  <<PK, IDENTITY>>
+    entity "inventory_outbox" as INV_OUTBOX {
+        * id : BIGINT <<PK>>
         --
-        * idempotency_key   : VARCHAR(200)  NOT NULL UNIQUE
-        * success           : BOOLEAN       NOT NULL
-        * message           : VARCHAR(500)  NULL
-        * created_at        : TIMESTAMP     NOT NULL
+        * event_type : VARCHAR
+        * payload : TEXT
     }
-
-    note bottom of INV_STOCK
-        product_id is natural PK (catalog id).
-        reserve() decrements available_qty;
-        release() increments.
-    end note
-
-    note bottom of INV_IDEM
-        Dedupes reserve/release per **Idempotency-Key** header.
-    end note
 }
 
 ' ─────────────────────────────────────────────
 ' PAYMENT DB  (payment_db @ PostgreSQL)
 ' ─────────────────────────────────────────────
 package "payment_db  (payment-service :8083)" #FFFDE7 {
+
+    entity "bank_accounts" as BANK {
+        * customer_id : BIGINT <<PK>>
+        --
+        * balance : NUMERIC(19,2)
+        * version : BIGINT
+    }
 
     entity "payment_transactions" as PAY_TX {
         * id                : BIGINT  <<PK, IDENTITY>>
@@ -138,18 +126,11 @@ package "payment_db  (payment-service :8083)" #FFFDE7 {
         * amount_           : NUMERIC(19,2) NOT NULL
         * status            : VARCHAR       NOT NULL
         .. enum: SUCCESS | FAILED ..
-        * provider_ref      : VARCHAR       NULL
         * operation_type    : VARCHAR(20)   NOT NULL
         .. enum: CHARGE | REFUND ..
         * idempotency_key   : VARCHAR(200)  NOT NULL UNIQUE
         * created_at        : TIMESTAMP     NOT NULL
     }
-
-    note bottom of PAY_TX
-        **order_id** is logical FK only — no cross-service JPA join.
-        **idempotency_key** makes charge/refund retries safe.
-        Multiple rows per order (e.g. charge + refund) with **different** keys.
-    end note
 }
 
 ' ─────────────────────────────────────────────
@@ -162,22 +143,14 @@ package "shipment_db  (shipment-service :8084)" #FCE4EC {
         --
         * order_id    : BIGINT    NOT NULL UNIQUE
         * status      : VARCHAR   NOT NULL
-        .. enum: ACCEPTED | IN_PROGRESS | SHIPPED | DELIVERED | CANCELLED | RETURNED ..
         * created_at  : TIMESTAMP NOT NULL
         * updated_at  : TIMESTAMP NOT NULL
     }
-
-    note bottom of SHIPMENTS
-        **order_id** UNIQUE — one shipment row per order.
-        Logical FK to **order_db.orders** — no cross-DB FK.
-    end note
 }
 
-' ─────────────────────────────────────────────
-' LOGICAL CROSS-SERVICE REFERENCES (dotted)
-' ─────────────────────────────────────────────
-ORDERS         ....> INV_STOCK   : "line items reference\nproduct_id (no DB FK)"
+ORDERS         ....> INV_STOCK   : "line items reference\nproduct_id"
 ORDERS         ....> PAY_TX      : "order_id (logical)"
+ORDERS         ....> BANK        : "customer_id (logical)"
 ORDERS         ....> SHIPMENTS   : "order_id (logical)"
 
 @enduml

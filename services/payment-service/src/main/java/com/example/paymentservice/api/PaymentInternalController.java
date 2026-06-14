@@ -24,7 +24,7 @@ public class PaymentInternalController {
     public ChargeResponse charge(@RequestBody ChargeRequest request,
                                  @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
         String key = idempotencyKey != null ? idempotencyKey : "charge-" + request.getOrderId();
-        return paymentService.charge(request.getOrderId(), request.getAmount(), key);
+        return paymentService.charge(request.getOrderId(), request.getAmount(), request.getCustomerId(), key);
     }
 
     @PostMapping("/refund")
@@ -32,7 +32,7 @@ public class PaymentInternalController {
     public void refund(@RequestBody RefundRequest request,
                        @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
         String key = idempotencyKey != null ? idempotencyKey : "refund-" + request.getOrderId();
-        paymentService.refund(request.getOrderId(), key);
+        paymentService.refund(request.getOrderId(), request.getCustomerId(), key);
     }
 }
 

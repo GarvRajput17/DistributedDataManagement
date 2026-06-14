@@ -26,7 +26,7 @@ public class ShipmentController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ShipmentResponse createShipment(@RequestBody CreateShipmentRequest request) {
-        return shipmentService.createShipment(request.getOrderId());
+        return shipmentService.createShipment(request.getOrderId(), 0L);
     }
 
     // Called by the delivery fleet or ops dashboard to advance status (e.g. SHIPPED, DELIVERED).

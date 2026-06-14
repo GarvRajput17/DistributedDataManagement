@@ -1,0 +1,53 @@
+@startuml choreographed-saga-latest
+title Choreography-Based SAGA Flow (Latest Config)
+
+autonumber
+skinparam ParticipantPadding 20
+skinparam BoxPadding 10
+
+box "Entry" #F5F5F5
+participant "API Gateway\n:8080" as Gateway
+end box
+
+box "Participants" #E3F2FD
+participant "Order Service\n:8081" as Order
+participant "Inventory Service\n:8082" as Inventory
+participant "Payment Service\n:8083" as Payment
+participant "Shipment Service\n:8084" as Shipment
+participant "Notification Service\n:8085" as Notification
+end box
+
+queue "Apache Kafka\n:9092" as Kafka
+
+[-> Gateway : POST /orders
+Gateway -> Order : Route Request
+Order -> Order : Save PLACED Order\n& Outbox Event
+Order --[#green]> Gateway : 201 Created
+Gateway --[#green]> [ : 201 Created
+
+== SAGA Execution ==
+
+Order -> Kafka : [ORDER_CREATED]
+Kafka -> Inventory : Consume
+Inventory -> Inventory : Reserve Stock\n& Outbox Event
+Inventory -> Kafka : [STOCK_RESERVED]
+
+Kafka -> Payment : Consume
+Payment -> Payment : Debit Bank Account\n& Outbox Event
+Payment -> Kafka : [PAYMENT_CHARGED]
+
+Kafka -> Shipment : Consume
+Shipment -> Shipment : Create Shipment Label\n& Outbox Event
+Shipment -> Kafka : [SHIPMENT_CREATED]
+
+== State & Observability ==
+
+Kafka -> Order : Consume All Events
+Order -> Order : Update Status (PAID, SHIPPED)\n& Save Order History
+
+Kafka -> Notification : Consume All Events
+Notification -> Notification : Send Email/SMS Alerts
+
+note over Gateway, Notification : All services export spans to **Zipkin** for Distributed Tracing
+
+@enduml

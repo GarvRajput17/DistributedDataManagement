@@ -35,7 +35,7 @@ public class InventoryInternalController {
             }
         }
 
-        boolean success = inventoryService.reserve(request.getProductId(), request.getQuantity());
+        boolean success = inventoryService.reserve(0L, request.getProductId(), request.getQuantity(), 0L, java.math.BigDecimal.ZERO);
         if (!success) {
             if (idempotencyKey != null) {
                 idempotencyRepository.save(new InventoryIdempotencyRecord(idempotencyKey, false, "Insufficient stock"));
@@ -55,7 +55,7 @@ public class InventoryInternalController {
         if (idempotencyKey != null && idempotencyRepository.findByIdempotencyKey(idempotencyKey).isPresent()) {
             return;
         }
-        inventoryService.release(request.getProductId(), request.getQuantity());
+        inventoryService.release(0L, request.getProductId(), request.getQuantity());
         if (idempotencyKey != null) {
             idempotencyRepository.save(new InventoryIdempotencyRecord(idempotencyKey, true, "Released"));
         }

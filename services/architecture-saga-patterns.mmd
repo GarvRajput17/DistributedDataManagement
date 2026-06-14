@@ -1,38 +1,48 @@
 %% ==========================================
-%% ORCHESTRATED SAGA (HTTP) — intended design
-%% Order service acts as orchestrator; no message broker required.
+%% CHOREOGRAPHY-BASED SAGA (KAFKA)
+%% Event-driven distributed transaction coordination.
 %% ==========================================
 sequenceDiagram
   autonumber
   participant Client
-  participant Order as Order Service (orchestrator)
-  participant ODB as Order DB
+  participant Gateway as API Gateway
+  participant Order as Order Service
   participant Inv as Inventory Service
-  participant IDB as Inventory DB
   participant Pay as Payment Service
-  participant PDB as Payment DB
+  participant Ship as Shipment Service
+  participant Notif as Notification Service
+  participant Kafka as Apache Kafka
 
-  Client->>Order: POST /orders
-  Order->>ODB: Create order (PLACED), save line items context
-  Order->>Inv: HTTP POST /internal/inventory/reserve (per item or batch)
-  Inv->>IDB: Decrease available_qty (reserve)
-  alt Reserve fails
-    Inv-->>Order: failure response
-    Order->>ODB: Mark order CANCELLED / reject
-    Order-->>Client: error
-  else Reserve succeeds
-    Inv-->>Order: success
-    Order->>Pay: HTTP POST /internal/payments/charge
-    Pay->>PDB: Record payment attempt
-    alt Payment fails
-      Pay-->>Order: failure
-      Order->>Inv: HTTP POST /internal/inventory/release (compensation)
-      Inv->>IDB: Restock / release reservation
-      Order->>ODB: Mark order CANCELLED
-      Order-->>Client: error
-    else Payment succeeds
-      Pay-->>Order: success
-      Order->>ODB: Mark order PAID / CONFIRMED
-      Order-->>Client: 201 + order details
-    end
-  end
+  Client->>Gateway: POST /orders
+  Gateway->>Order: Route Order Request
+  Order->>Order: Save Order (PLACED)
+  Order->>Order: Save ORDER_CREATED to Outbox
+  Order-->>Gateway: 201 Created (Order Response)
+  Gateway-->>Client: 201 Created
+  
+  Note over Order, Kafka: Outbox Poller sends event
+  Order->>Kafka: Publish ORDER_CREATED (order-events)
+  
+  Kafka->>Inv: Consume ORDER_CREATED
+  Inv->>Inv: Reserve Stock
+  Inv->>Inv: Save STOCK_RESERVED to Outbox
+  Inv->>Kafka: Publish STOCK_RESERVED (inventory-events)
+  
+  Kafka->>Pay: Consume STOCK_RESERVED
+  Pay->>Pay: Process Bank Debit
+  Pay->>Pay: Save PAYMENT_CHARGED to Outbox
+  Pay->>Kafka: Publish PAYMENT_CHARGED (payment-events)
+  
+  Kafka->>Ship: Consume PAYMENT_CHARGED
+  Ship->>Ship: Create Shipment Record
+  Ship->>Ship: Save SHIPMENT_CREATED to Outbox
+  Ship->>Kafka: Publish SHIPMENT_CREATED (shipment-events)
+  
+  Note over Kafka, Order: Order updates state based on events
+  Kafka->>Order: Consume Saga Events (IE, PE, SE topics)
+  Order->>Order: Update Order Status (PAID, SHIPPED, etc.)
+  Order->>Order: Log to Order History (Event Sourcing foundation)
+  
+  Note over Kafka, Notif: Notifications for Milestones
+  Kafka->>Notif: Consume SAGA events
+  Notif->>Notif: Send Email/SMS Notification

@@ -21,15 +21,18 @@ public class PaymentOutboxService {
     private static final long LEASE_SECONDS = 30;
 
     private final PaymentOutboxEventRepository outboxEventRepository;
+    private final org.springframework.kafka.core.KafkaTemplate<String, String> kafkaTemplate;
     private final String workerId = "payment-" + UUID.randomUUID();
 
-    public PaymentOutboxService(PaymentOutboxEventRepository outboxEventRepository) {
+    public PaymentOutboxService(PaymentOutboxEventRepository outboxEventRepository,
+                                org.springframework.kafka.core.KafkaTemplate<String, String> kafkaTemplate) {
         this.outboxEventRepository = outboxEventRepository;
+        this.kafkaTemplate = kafkaTemplate;
     }
 
     @Transactional
     public void enqueuePaymentEvent(Long orderId, String eventType, String payload) {
-        outboxEventRepository.save(new PaymentOutboxEvent("PAYMENT_TRANSACTION", orderId, eventType, payload));
+        outboxEventRepository.save(new PaymentOutboxEvent("ORDER_SAGA", orderId, eventType, payload));
     }
 
     @Scheduled(fixedDelay = 5000)
@@ -65,10 +68,18 @@ public class PaymentOutboxService {
             return;
         }
         try {
-            log.info("Publishing payment outbox event: orderId={}, type={}, payload={}, worker={}",
-                    event.getAggregateId(), event.getEventType(), event.getPayload(), workerId);
+            String topic = "payment-events";
+            String key = event.getAggregateId().toString();
+            String message = String.format("{\"orderId\":%d, \"type\":\"%s\", \"payload\":\"%s\"}", 
+                                           event.getAggregateId(), event.getEventType(), event.getPayload());
+            
+            kafkaTemplate.send(topic, key, message).get();
+
+            log.info("Published payment outbox event to Kafka: topic={}, orderId={}, type={}",
+                    topic, event.getAggregateId(), event.getEventType());
             event.markPublished();
         } catch (Exception ex) {
+            log.error("Failed to publish payment outbox event: {}", ex.getMessage());
             event.markRetryableFailure(ex.getMessage());
         }
         outboxEventRepository.save(event);

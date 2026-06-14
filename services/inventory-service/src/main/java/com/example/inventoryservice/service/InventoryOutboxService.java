@@ -21,15 +21,18 @@ public class InventoryOutboxService {
     private static final long LEASE_SECONDS = 30;
 
     private final InventoryOutboxEventRepository outboxEventRepository;
+    private final org.springframework.kafka.core.KafkaTemplate<String, String> kafkaTemplate;
     private final String workerId = "inventory-" + UUID.randomUUID();
 
-    public InventoryOutboxService(InventoryOutboxEventRepository outboxEventRepository) {
+    public InventoryOutboxService(InventoryOutboxEventRepository outboxEventRepository,
+                                  org.springframework.kafka.core.KafkaTemplate<String, String> kafkaTemplate) {
         this.outboxEventRepository = outboxEventRepository;
+        this.kafkaTemplate = kafkaTemplate;
     }
 
     @Transactional
-    public void enqueueStockEvent(Long productId, String eventType, String payload) {
-        outboxEventRepository.save(new InventoryOutboxEvent("INVENTORY_STOCK", productId, eventType, payload));
+    public void enqueueStockEvent(Long orderId, String eventType, String payload) {
+        outboxEventRepository.save(new InventoryOutboxEvent("ORDER_SAGA", orderId, eventType, payload));
     }
 
     @Scheduled(fixedDelay = 5000)
@@ -65,10 +68,18 @@ public class InventoryOutboxService {
             return;
         }
         try {
-            log.info("Publishing inventory outbox event: productId={}, type={}, payload={}, worker={}",
-                    event.getAggregateId(), event.getEventType(), event.getPayload(), workerId);
+            String topic = "inventory-events";
+            String key = event.getAggregateId().toString();
+            String message = String.format("{\"orderId\":%d, \"type\":\"%s\", \"payload\":%s}", 
+                                           event.getAggregateId(), event.getEventType(), event.getPayload());
+            
+            kafkaTemplate.send(topic, key, message).get();
+
+            log.info("Published inventory outbox event to Kafka: topic={}, orderId={}, type={}",
+                    topic, event.getAggregateId(), event.getEventType());
             event.markPublished();
         } catch (Exception ex) {
+            log.error("Failed to publish inventory outbox event: {}", ex.getMessage());
             event.markRetryableFailure(ex.getMessage());
         }
         outboxEventRepository.save(event);

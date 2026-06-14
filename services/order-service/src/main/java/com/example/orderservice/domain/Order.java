@@ -64,12 +64,37 @@ public class Order {
 
     protected Order() {}
 
-    public Order(Customer customer) {
-        this.customer = customer;
+    private Order(Builder builder) {
+        this.customer = builder.customer;
         this.status = OrderStatus.PLACED;
         this.orderTotal = BigDecimal.ZERO;
         this.processStatus = ProcessStatus.PENDING;
         this.trackOrderStatus = TrackOrderStatus.ACCEPTED;
+        if (builder.items != null) {
+            builder.items.forEach(this::addItem);
+        }
+    }
+
+    public static class Builder {
+        private final Customer customer;
+        private List<OrderItem> items = new java.util.ArrayList<>();
+
+        public Builder(Customer customer) {
+            this.customer = customer;
+        }
+
+        public Builder addItem(Long productId, String productName, Integer quantity, BigDecimal price) {
+            this.items.add(new OrderItem(productId, productName, quantity, price));
+            return this;
+        }
+
+        public Order build() {
+            return new Order(this);
+        }
+    }
+
+    public static Order createNew(Customer customer) {
+        return new Builder(customer).build();
     }
 
     public void addItem(OrderItem item) {
